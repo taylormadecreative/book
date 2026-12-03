@@ -156,6 +156,11 @@ async function wire(page, errors) {
       g.locked = true;
       return route.fulfill({ json: { count: g.items.filter((i) => i.selected).length } });
     }
+    if (body.action === "reopen_selections") {
+      const g = s.galleries.find((x) => x.id === body.gallery_id);
+      g.locked = false;
+      return route.fulfill({ json: { ok: true } });
+    }
     return route.fulfill({ status: 400, json: { error: "bad_action" } });
   });
 }
@@ -319,11 +324,20 @@ try {
   const xreq = calls.filter((c) => c.fn === "bk_portal_request_extras").pop();
   ok(xreq && xreq.body.p_items.length === 1 && xreq.body.p_items[0] === "go-6701" && xreq.body.p_gallery === "go", "extras requested right after the picks: " + JSON.stringify(xreq && xreq.body));
   ok((await text(page, "#heroCta .btn")).includes("Pay $35.00") && /1 photo × \$35/.test(await text(page, "#heroCta .hero-note")) === false, "hero asks for the $35");
-  ok((await page.locator(".g-cell:not([hidden])").count()) === 4, "after sending, the 3 picks + the extra show");
-  ok((await text(page, ".g-h")) === "Your picks", "heading switches to Your picks");
+  ok((await page.locator(".g-cell:not([hidden])").count()) === 18 && (await page.locator(".g-cell.sel").count()) === 4, "after sending, every proof stays in view with the 3 picks + the extra marked");
+  ok((await text(page, ".g-h")) === "Your proofs" && (await page.locator(".g-tools [data-filter=picked]").count()) === 1, "heading says Your proofs; All / Picked stays");
   await page.reload();
   await page.waitForSelector("#app:not([hidden])");
-  ok((await text(page, "#headline")) === "Lock in your extra edits." && (await page.locator(".g-cell").count()) === 4, "picks + extra survive reload");
+  ok((await text(page, "#headline")) === "Lock in your extra edits." && (await page.locator(".g-cell").count()) === 18 && (await page.locator(".g-cell.sel").count()) === 4, "picks + extra survive reload, all proofs still in view");
+  await page.click(".g-tools [data-filter=picked]");
+  ok((await page.locator(".g-cell:not([hidden])").count()) === 4, "Picked narrows to the 4");
+  await page.click(".g-cell:not([hidden]) .g-open");
+  ok((await text(page, ".g-lb-count")) === "1 / 4", "viewer on Picked browses the 4");
+  await page.keyboard.press("Escape");
+  await page.click(".g-tools [data-filter=all]");
+  await page.click(".g-cell:nth-child(10) .g-open");
+  ok((await text(page, ".g-lb-count")) === "10 / 18", "viewer on All browses every proof after sending");
+  await page.keyboard.press("Escape");
   ok(/Extra edits · 1 photo × \$35/.test(await page.locator("#pInvoices").textContent()), "invoice line item shows (title, not label)");
 
   /* --- no price from the studio: no extras, the old limit message --- */
@@ -340,7 +354,7 @@ try {
   await page.click(".g-selbar .g-addx");
   ok((await text(page, ".g-h")) === "Add extra edits" && (await page.locator(".g-cell").count()) === 15, "chooser shows only the 15 photos that aren't picks");
   await page.click(".g-xcancel");
-  ok((await text(page, ".g-h")) === "Your picks" && (await page.locator(".g-cell").count()) === 3, "Cancel goes back to the picks, nothing added");
+  ok((await text(page, ".g-h")) === "Your proofs" && (await page.locator(".g-cell").count()) === 18, "Cancel goes back to the whole set, nothing added");
   await page.click(".g-selbar .g-addx");
   await page.click(".g-cell:nth-child(2) .g-pick");
   await page.click(".g-cell:nth-child(5) .g-pick");
@@ -350,7 +364,7 @@ try {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/extras-chooser-1536.png` });
   await page.click(".g-send");
   await page.waitForFunction(() => document.querySelector("#headline").textContent === "Lock in your extra edits.");
-  ok((await text(page, ".g-h")) === "Your picks" && (await page.locator(".g-cell").count()) === 5 && (await text(page, ".g-sent")) === "Picks sent · 5 chosen", "back to picks with the 2 extras in");
+  ok((await text(page, ".g-h")) === "Your proofs" && (await page.locator(".g-cell.sel").count()) === 5 && (await text(page, ".g-sent")) === "Picks sent · 5 chosen", "back to the set with the 2 extras in");
   ok((await text(page, "#heroCta .btn")).includes("Pay $70.00"), "hero asks for $70");
 
   /* --- delivered, add extras from "Your original selections" --- */
@@ -384,6 +398,21 @@ try {
   ok((await text(page, "#headline")) === "Your picks are in." && (await page.locator("#heroCta .btn").count()) === 0 && /Nelson is editing/.test(await text(page, ".hero-aside")), "editing: headline + a line, no button");
   ok((await page.locator(".g-selnote").count()) === 0 && (await text(page, ".g-sent")) === "Picks sent · 3 chosen", "editing: one 'Nelson is editing' line, in the hero");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/editing-1536.png` });
+
+  /* --- change sent picks: reopen, swap one, send again --- */
+  ok((await page.locator(".g-cell").count()) === 18 && (await page.locator(".g-cell .g-pick").count()) === 0, "sent set shows every proof, no pick buttons");
+  await page.click(".g-reopen");
+  await page.waitForFunction(() => document.querySelector("#headline").textContent === "Pick your favorites.");
+  ok(calls.some((c) => c.body.action === "reopen_selections" && c.body.gallery_id === "ge"), "reopen asks the server to open the set");
+  ok((await text(page, ".g-h")) === "Pick your favorites" && (await page.locator(".g-cell .g-pick").count()) === 18 && (await page.locator(".g-cell.sel").count()) === 3, "reopened: picking again, the 3 picks still checked");
+  await page.click(".g-cell.sel .g-pick");
+  await page.click(".g-cell:not(.sel) .g-pick");
+  ok((await text(page, ".g-count")) === "3 of 3 picked", "swapped one pick");
+  await page.click(".g-submit");
+  ok(/change them later/.test(await text(page, ".g-confirm")), "confirm says picks can still change");
+  await page.click(".g-send");
+  await page.waitForFunction(() => document.querySelector("#headline").textContent === "Your picks are in.");
+  ok((await text(page, ".g-sent")) === "Picks sent · 3 chosen" && (await page.locator(".g-reopen").count()) === 1, "sent again, and can still be changed");
 
   /* --- pay --- */
   await page.goto(url("p-pay"));

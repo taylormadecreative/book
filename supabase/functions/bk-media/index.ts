@@ -235,7 +235,7 @@ Deno.serve(async (req: Request) => {
         .select("id, project_id, kind, locked, title").eq("id", body.gallery_id).maybeSingle();
       if (!gal || !allow(gal.project_id)) return json({ error: "not_found" }, 404);
       if (gal.kind !== "proof") return json({ error: "not_selectable" }, 409);
-      // idempotent: once submitted it stays locked — never re-message (blocks thread spam)
+      // a sent set stays locked until she reopens it (reopen_selections), so one Send = one message
       if (gal.locked) return json({ error: "already_submitted" }, 409);
       const { data: picks } = await db.from("bk_gallery_items").select("filename, sort")
         .eq("gallery_id", gal.id).eq("selected", true).order("sort");
@@ -252,6 +252,25 @@ Deno.serve(async (req: Request) => {
           (picks || []).map((p: any) => p.filename || "(unnamed)").join("\n"),
       });
       return json({ ok: true, count: n });
+    }
+
+    // she wants to change her sent picks: the set opens again (picks stay checked) and Nelson gets a
+    // note to wait for the new list. Sending again locks it and messages him the updated picks.
+    if (body.action === "reopen_selections") {
+      const { data: gal } = await db.from("bk_galleries")
+        .select("id, project_id, kind, locked, title").eq("id", body.gallery_id).maybeSingle();
+      if (!gal || !allow(gal.project_id)) return json({ error: "not_found" }, 404);
+      if (gal.kind !== "proof") return json({ error: "not_selectable" }, 409);
+      // open only if still locked (a double tap or two tabs send one note, not two)
+      const { data: opened } = await db.from("bk_galleries")
+        .update({ locked: false }).eq("id", gal.id).eq("locked", true).select("id");
+      if (opened && opened.length) {
+        await db.from("bk_messages").insert({
+          project_id: gal.project_id, sender: "client",
+          body: `Reopened my picks from "${gal.title}" to make changes. I'll send the updated list when I'm done.`,
+        });
+      }
+      return json({ ok: true });
     }
 
     // storyboard: the client's change note on one frame (empty clears it). The lock check and the

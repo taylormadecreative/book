@@ -111,6 +111,11 @@ async function init() {
     if (media) { media.openProof = false; media.picksSent = true; media.proof = null; }
     renderHero();
   });
+  // she reopened her sent picks: back to choosing
+  root.addEventListener("bkgallery:reopened", (e) => {
+    if (media) { media.openProof = true; media.picksSent = false; media.proof = e.detail; }
+    renderHero();
+  });
   root.addEventListener("bkgallery:reviewed", (e) => {
     if (media && media.storyboard) {
       media.storyboard.state = e.detail.outcome;

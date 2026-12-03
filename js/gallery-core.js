@@ -499,8 +499,8 @@
       wrap.appendChild(row);
     }
 
-    // proof: All / Picked filter (only while picking; sent picks already show just the picks)
-    if (g.kind === "proof" && !g.locked && ctx.mode !== "extras") {
+    // proof: All / Picked filter, while picking and after the picks are sent (every proof stays in view)
+    if (g.kind === "proof" && !g.picksOnly && ctx.mode !== "extras") {
       const tools = document.createElement("div");
       tools.className = "g-tools";
       tools.setAttribute("role", "group");
@@ -598,6 +598,7 @@
         else if (e.target.closest(".g-send")) (ctx.mode === "extras" ? submitExtras : submitPicks)(ctx);
         else if (e.target.closest(".g-xcancel")) ctx.done(false);
         else if (e.target.closest(".g-addx")) openExtras(ctx);
+        else if (e.target.closest(".g-reopen")) reopenPicks(ctx);
         else if (e.target.closest(".g-showpicks")) { ctx.filter = "picked"; renderTools(ctx); applyFilter(ctx); wrap.scrollIntoView({ block: "start" }); }
       });
       renderSelbar(ctx);
@@ -656,20 +657,22 @@
     }
     if (g.locked) {
       bar.classList.remove("live");
+      // her picks can always be reopened to change (Nelson gets a note); edits already delivered fold away instead
+      const reopen = g.delivered ? "" : `<button class="btn btn-ghost g-reopen" type="button">Change my picks</button>`;
       bar.innerHTML = V2
-        ? `<span class="g-sent">${ICON.check} Picks sent · ${n} chosen</span>${extrasOn(ctx) // the page hero says what happens next
-          ? `<button class="btn btn-ghost g-addx" type="button">Add extra edits · ${xPrice(ctx)} each</button>` : ""}`
+        ? `<span class="g-sent">${ICON.check} Picks sent · ${n} chosen</span><span class="g-actions">${reopen}${extrasOn(ctx) // the page hero says what happens next
+          ? `<button class="btn btn-ghost g-addx" type="button">Add extra edits · ${xPrice(ctx)} each</button>` : ""}</span>`
         : `<span class="pill green">Picks sent ✓ &nbsp;${n} chosen</span>
         <span class="g-selnote">${g.delivered ? "Your edited versions are up top in “Edited photos”."
-          : "Nelson is editing your picks. Final images land in “Edited photos”."}</span>`;
+          : "Nelson is editing your picks. Final images land in “Edited photos”."}</span>${reopen}`;
       return;
     }
     bar.classList.toggle("live", n > 0 || x > 0);
     if (ctx.confirming && n > 0) {
       bar.innerHTML = `
         <span class="g-confirm">${x
-          ? `Send ${n} pick${n === 1 ? "" : "s"} + ${x} extra edit${xs} (${xTotal(ctx)})? Picks lock once they're sent, and you'll pay for the extras right here.`
-          : `Send these ${n} to Nelson? Picks lock once they're sent.`}</span>
+          ? `Send ${n} pick${n === 1 ? "" : "s"} + ${x} extra edit${xs} (${xTotal(ctx)})? You can still change your picks later, and you'll pay for the extras right here.`
+          : `Send these ${n} to Nelson? You can still change them later.`}</span>
         <span class="g-actions">
           <button class="btn btn-ghost g-cancel">Keep picking</button>
           <button class="btn btn-gold g-send">Yes, send ${n + x}</button>
@@ -737,7 +740,7 @@
     const gx = { ...g, items: pool, locked: false, picksOnly: false, delivered: false };
     const back = (added) => {
       pool.forEach((i) => { i.extraPending = false; });
-      if (added) { g.items = (g.all || g.items).filter((i) => i.selected); g.picksOnly = true; }
+      if (added && g.picksOnly) g.items = (g.all || g.items).filter((i) => i.selected);
       const fresh = galleryBlock(ctx.access, ctx.project, g, ctx.resign, ctx.stale, { ...ctx.opts, extrasFor: null, extrasDone: null });
       chooser.replaceWith(fresh);
       fresh.querySelector(".g-h, .g-orig")?.focus({ preventScroll: true });
@@ -765,7 +768,7 @@
     }
   }
 
-  // picks are locked in: drop the pick controls (v2 also narrows the set to the picks, as a reload would)
+  // picks are sent: drop the pick controls; every proof stays in view (All / Picked) with the picks marked
   function afterSent(ctx) {
     const { g, wrap } = ctx;
     wrap.querySelectorAll(".g-pick").forEach((b) => b.remove());
@@ -774,17 +777,37 @@
       const it = g.items.find((x) => x.id === cell.dataset.id);
       if (it) { cell.classList.toggle("sel", !!it.selected); cell.classList.remove("xtra"); }
     });
+    g.picksSent = true;
     if (V2) {
-      g.picksOnly = true;
-      wrap.querySelector(".g-tools")?.remove();
-      ctx.filter = "picked";
-      applyFilter(ctx);
-      const h = wrap.querySelector(".g-h"), sub = wrap.querySelector(".g-sub");
-      if (h) h.textContent = "Your picks";
-      if (sub) sub.textContent = `${g.title} · ${pickedCount(g)} selected`;
+      const h = wrap.querySelector(".g-h");
+      if (h) h.textContent = "Your proofs";
     }
+    renderTools(ctx);
+    applyFilter(ctx);
     renderSelbar(ctx);
     wrap.dispatchEvent(new CustomEvent("bkgallery:sent", { bubbles: true }));
+  }
+
+  // she changes her mind after sending: the set opens again with her picks still checked, and
+  // Nelson gets a note to wait for the new list. Sending again messages him the updated picks.
+  async function reopenPicks(ctx) {
+    const { g } = ctx;
+    const btn = ctx.wrap.querySelector(".g-reopen");
+    if (btn) { btn.disabled = true; btn.textContent = "Opening…"; }
+    try {
+      await call(ctx.access, { action: "reopen_selections", gallery_id: g.id });
+      g.locked = false; g.picksSent = false;
+      if (lb.ctx === ctx) closeLightbox();
+      const fresh = galleryBlock(ctx.access, ctx.project, g, ctx.resign, ctx.stale, ctx.opts);
+      ctx.wrap.replaceWith(fresh);
+      fresh.querySelector(".g-h")?.focus({ preventScroll: true });
+      fresh.dispatchEvent(new CustomEvent("bkgallery:reopened", { bubbles: true,
+        detail: { el: fresh, count: g.items.length, limit: g.selection_limit } }));
+      toast("Your picks are open again. Change what you like, then send them to Nelson.");
+    } catch (_) {
+      if (btn) { btn.disabled = false; btn.textContent = "Change my picks"; }
+      toast("Couldn't reopen your picks. Try again.");
+    }
   }
 
   async function submitPicks(ctx) {
@@ -1370,11 +1393,12 @@
       const latestOf = {};
       p.galleries.filter((g) => g.kind === "storyboard").forEach((g) => { latestOf[purposeOf(g)] = g; });
       p.galleries.forEach((g) => {
-        // once picks are sent, show just the chosen ones (a proof set can be hundreds of photos)
+        // picks sent: every proof stays in view with the picks marked, so she can look again or reopen
+        // them to change. Once edits land, the set folds down to just the picks.
         if (g.kind === "proof") g.all = g.items.slice();
         if (g.kind === "proof" && g.locked && g.items.some((i) => i.selected)) {
-          g.items = g.items.filter((i) => i.selected);
-          g.picksOnly = true;
+          g.picksSent = true;
+          if (gotEdits) { g.items = g.items.filter((i) => i.selected); g.picksOnly = true; }
         }
         g.delivered = gotEdits;
       });
@@ -1393,7 +1417,7 @@
           return;
         }
         if (deliverable(g) && g.items.length) delivered = true;
-        if (g.picksOnly) picksSent = true;
+        if (g.picksSent) picksSent = true;
         if (g.kind === "video") videos += g.items.length;
         if (g.kind === "video" && g.unlock && g.items.length && (!unlock || (g.held && !unlock.held))) unlock = { invoiceId: g.unlock.invoice_id, held: !!g.held, closed: !!g.preview_closed };
         if (g.kind === "final") finalItems.push(...g.items);
