@@ -320,8 +320,9 @@ function renderHero() {
       : f ? (f.count === 1 ? "Your photo is ready." : "Your photos are ready.")
       : (vids === 1 ? "Your video is ready." : "Your videos are ready.");
     if (f) {
-      const note = f.count > 1 ? `ZIP file${f.mb ? ` · ${f.mb} MB` : ""}` : `Full resolution${f.mb ? ` · ${f.mb} MB` : ""}`;
-      cta = heroButton("download", f.count > 1 ? `Download all ${f.count} photos` : "Download your photo", note, 'data-act="download"');
+      // a big set comes as numbered zips: the label and note follow which one is next (gallery-core zipParts)
+      const note = f.count > 1 ? f.note(f.mb) : `Full resolution${f.mb ? ` · ${f.mb} MB` : ""}`;
+      cta = heroButton("download", f.count > 1 ? f.label() : "Download your photo", note, 'data-act="download"');
     } else {
       const u = media.unlock && media.unlock.held ? media.unlock : null;
       const landing = u && (data.invoices || []).some((i) => i.id === u.invoiceId && (i.status === "paid" || processing(i)));
@@ -710,7 +711,7 @@ document.addEventListener("click", (e) => {
   const act = e.target.closest("#heroCta [data-act]");
   if (!act) return;
   const a = act.dataset.act;
-  if (a === "download" && media && media.finals) media.finals.download(act);
+  if (a === "download" && media && media.finals) Promise.resolve(media.finals.download(act)).then(renderHero);
   else if (a === "pick" && media && media.proof) goTo("photos", media.proof.el);
   else if (a === "storyboard" && media && media.storyboard) goTo("photos", media.storyboard.el);
   else if (a === "deposit" && media && media.storyboard && media.storyboard.payUrl) location.assign(media.storyboard.payUrl);
