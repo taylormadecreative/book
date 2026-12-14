@@ -494,7 +494,7 @@
       row.className = "g-dlall-row";
       row.innerHTML = `
         <button class="btn btn-gold g-dlall">Download all ${g.items.length} photos</button>
-        <span class="g-dlall-note">One zip file${mb ? ` · ${mb} MB` : ""}</span>`;
+        <span class="g-dlall-note">${esc(zipNote(g.items.length, mb, zipProgress(ctx, g.items)).replace(/^ZIP file/, "One zip file"))}</span>`;
       row.querySelector(".g-dlall").addEventListener("click", (e) => zipDownload(ctx, g.items, g.title, e.currentTarget));
       wrap.appendChild(row);
     }
@@ -691,21 +691,57 @@
   /* ---------------- finals: the whole set as one zip ---------------- */
   // Built in the browser from the signed links: storage caps a single file at 50MB, so there's
   // no stored zip. JPEGs don't shrink in a zip, so this is only packaging.
+  // The browser holds the whole zip in memory before it saves it, and a phone can't hold a full
+  // set of digitals (88 × 25MB ≈ 2GB). So a big set comes as numbered zips, one tap each, sized
+  // for the device: up to 300MB on a phone or tablet, 1GB on a computer. A small set stays one zip.
+  function zipParts(items) {
+    const max = (matchMedia("(pointer: coarse)").matches ? 300 : 1000) * 1048576;
+    const size = (it) => it.size_bytes || 0;
+    const total = items.reduce((s, it) => s + size(it), 0);
+    const n = Math.max(1, Math.ceil(total / max));
+    if (n === 1) return items.length ? [items] : [];
+    // even parts, in gallery order: each photo goes in the part its midpoint falls in
+    const parts = Array.from({ length: n }, () => []);
+    let run = 0;
+    for (const it of items) {
+      parts[Math.min(n - 1, Math.floor((run + size(it) / 2) / (total / n)))].push(it);
+      run += size(it);
+    }
+    return parts.filter((p) => p.length);
+  }
+  // where a set is in its numbered zips: ctx.zip.next is the zip the button gets now
+  const zipState = (ctx) => ctx.zip || (ctx.zip = { next: 0, url: null, label: null });
+  function zipProgress(ctx, all) {
+    const parts = zipParts(all.filter((it) => it.url));
+    const next = Math.min((ctx && ctx.zip && ctx.zip.next) || 0, Math.max(parts.length - 1, 0));
+    return { parts: parts.length, next, saved: parts.slice(0, next).reduce((s, p) => s + p.length, 0) };
+  }
+  const zipLabel = (count, z) => z.next ? `Download zip ${z.next + 1} of ${z.parts}` : `Download all ${count} photos`;
+  const zipNote = (count, mb, z) => z.next ? `${z.saved} of ${count} photos downloaded`
+    : `${z.parts > 1 ? `${z.parts} ZIP files` : "ZIP file"}${mb ? ` · ${mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`}` : ""}`;
+
   // the button's text (or its .label child, so an icon survives) shows progress
   async function zipDownload(ctx, all, title, btn) {
     const labelEl = btn.querySelector(".label") || btn;
-    const label = labelEl.textContent;
+    const z = zipState(ctx);
+    if (z.label == null) z.label = labelEl.textContent;
     const say = (t) => { labelEl.textContent = t; };
+    const items = all.filter((it) => it.url);
+    const parts = zipParts(items);
+    if (!parts.length) return;
+    if (z.next >= parts.length) z.next = 0;
+    const k = z.next, many = parts.length > 1;
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
     say("Getting ready…");
+    // the last zip went to the browser's download a tap ago: let go of it before building the next
+    if (z.url) { URL.revokeObjectURL(z.url); z.url = null; }
     try {
       if (ctx.stale()) await ctx.resign();
       const { downloadZip } = await import(new URL("vendor/client-zip.js", CORE_SRC).href);
-      const items = all.filter((it) => it.url);
-      let n = 0;
+      let n = parts.slice(0, k).reduce((s, p) => s + p.length, 0);
       async function* files() {
-        for (const it of items) {
+        for (const it of parts[k]) {
           say(`Preparing ${++n} of ${items.length}…`);
           const r = await fetch(it.url);
           if (!r.ok) throw new Error("fetch_failed");
@@ -713,21 +749,27 @@
         }
       }
       const blob = await downloadZip(files()).blob();
+      const base = (title || "Photos").replace(/[\\/:*?"<>|]+/g, "-");
       const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `${(title || "Photos").replace(/[\\/:*?"<>|]+/g, "-")}.zip`;
+      const href = (z.url = URL.createObjectURL(blob));
+      a.href = href;
+      a.download = many ? `${base} (${k + 1} of ${parts.length}).zip` : `${base}.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       // keep the file around long enough for a phone's "Download?" prompt to be answered
-      setTimeout(() => URL.revokeObjectURL(a.href), 10 * 60 * 1000);
-      toast("Your zip is downloading.");
+      setTimeout(() => URL.revokeObjectURL(href), 10 * 60 * 1000);
+      z.next = k + 1 < parts.length ? k + 1 : 0;
+      // short: the toast wraps at half the screen, and the button already names the next zip
+      toast(!many ? "Your zip is downloading." : z.next ? `Zip ${k + 1} of ${parts.length} is downloading.` : "The last zip is downloading.");
     } catch (_) {
-      toast("Couldn't build the zip. Try again, or use Download under each photo.");
+      toast(many ? `Couldn't build zip ${k + 1}. Tap to try again.` : "Couldn't build the zip. Try again, or use Download under each photo.");
     } finally {
       btn.disabled = false;
       btn.removeAttribute("aria-busy");
-      say(label);
+      say(z.next ? zipLabel(items.length, { next: z.next, parts: parts.length }) : z.label);
+      const note = btn.parentElement && btn.parentElement.querySelector(".g-dlall-note");
+      if (note) note.textContent = zipNote(items.length, Math.round(items.reduce((s, it) => s + (it.size_bytes || 0), 0) / 1048576), zipProgress(ctx, all)).replace(/^ZIP file/, "One zip file");
     }
   }
 
@@ -1433,7 +1475,11 @@
     const finals = finalItems.length ? {
       count: finalItems.length,
       mb: Math.round(finalItems.reduce((s, it) => s + (it.size_bytes || 0), 0) / 1048576),
-      // one zip of every edited photo, named after the project (a single photo just downloads)
+      // the hero's label and note: "Download all 88 photos" / "8 ZIP files · 2.1 GB", then
+      // "Download zip 2 of 8" / "11 of 88 photos downloaded" between taps
+      label: () => zipLabel(finalItems.length, zipProgress(finalCtx, finalItems)),
+      note: (mb) => zipNote(finalItems.length, mb, zipProgress(finalCtx, finalItems)),
+      // one zip of every edited photo (numbered zips for a big set), named after the project (a single photo just downloads)
       download: async (btn) => {
         if (finalItems.length > 1) return zipDownload(finalCtx, finalItems, (projects[0] && projects[0].title) || "Photos", btn);
         if (finalCtx.stale()) await finalCtx.resign();

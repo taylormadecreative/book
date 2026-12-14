@@ -71,6 +71,11 @@ const S = {
   video: () => ({ p: project("p-video", { title: "Synthetic Artist — Music video", client_name: "Synthetic Artist", service: "music_video" }), inv: [paid], galleries: [
     { id: "gv", kind: "video", title: "Final cut", locked: false, selection_limit: null, items: [{ id: "v1", filename: "Synthetic Artist Final Cut.mp4", size_bytes: 9e7, sort: 1, selected: false, url: "https://img.test/full/clip.mp4", thumb_url: null, download_url: "https://img.test/full/clip.mp4?download=x" }] }] }),
   delivered: () => ({ p: project("p-delivered"), inv: [paid], galleries: [] }),
+  // a full set of digitals: 88 finals × 25MB ≈ 2.1GB, too big for one zip in a browser
+  big: () => ({ p: project("p-big", { title: `${NAME} — Digitals Session` }), inv: [paid], galleries: [
+    { id: "gb", kind: "final", title: "Your Digitals", locked: false, selection_limit: null, items: Array.from({ length: 88 }, (_, i) => ({
+      id: `gb-${i}`, gallery_id: "gb", filename: `DSC${9019 + i}.jpg`, size_bytes: 25 * 1048576, sort: i + 1, selected: false,
+      content_type: "image/jpeg", ...urls(`big-${9019 + i}.jpg`, `DSC${9019 + i}.jpg`, true) })) }] }),
   files: () => ({ p: project("p-files", { title: "Synthetic Artist — Music video", client_name: "Synthetic Artist", service: "music_video" }), inv: [paid], galleries: [],
     files: [{ url: "https://drive.example.com/final-cut", label: "Final cut (4K)" }, { url: "javascript:alert(1)", label: "Bad link" }] }),
   late: () => ({ p: project("p-late", { status: "booked" }), inv: [{ id: "inv-late", kind: "deposit", title: "50% deposit", status: "sent", due_date: "2026-10-01", amount_cents: 7500 }], galleries: [] }),
@@ -90,6 +95,8 @@ const get = (pid) => {
 };
 const calls = [];
 
+// entries in a zip = its central directory records (PK\x01\x02)
+const zipEntries = (buf) => { let n = 0; for (let i = buf.indexOf("PK\x01\x02"); i !== -1; i = buf.indexOf("PK\x01\x02", i + 4)) n++; return n; };
 const SVG = (label, w = 480, h = 720) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#7d8796"/><text x="20" y="60" font-size="28" fill="#fff">${label}</text></svg>`;
 
 async function wire(page, errors) {
@@ -555,6 +562,26 @@ try {
   ok(lists() === before + 1, "stale Download re-signs first");
   await stalePage.close();
 
+  /* --- a big set (88 digitals, 2.1GB): numbered zips, one tap each, 1GB max on a computer --- */
+  await page.goto(url("p-big"));
+  await page.waitForSelector("#app:not([hidden])");
+  await page.waitForSelector(".g-cell.final");
+  ok((await text(page, "#heroCta .btn")).includes("Download all 88 photos"), "big: hero label");
+  ok((await text(page, "#heroCta .hero-note")) === "3 ZIP files · 2.1 GB", "big: note says 3 zips: " + (await text(page, "#heroCta .hero-note")));
+  const bigZips = [["1 of 3", 29, "Download zip 2 of 3", "29 of 88 photos downloaded"], ["2 of 3", 30, "Download zip 3 of 3", "59 of 88 photos downloaded"],
+    ["3 of 3", 29, "Download all 88 photos", "3 ZIP files · 2.1 GB"]];
+  for (const [part, count, label, note] of bigZips) {
+    const bdl = page.waitForEvent("download", { timeout: 30000 });
+    await page.click("#heroCta .btn");
+    const bf = await bdl;
+    ok(bf.suggestedFilename() === `Synthetic Customer — Digitals Session (${part}).zip`, "big: zip name " + bf.suggestedFilename());
+    const entries = zipEntries(readFileSync(await bf.path()));
+    ok(entries === count, `big: zip ${part} holds ${count} photos (got ${entries})`);
+    await page.waitForFunction((l) => !document.querySelector("#heroCta .btn[aria-busy]") && document.querySelector("#heroCta .btn").textContent.includes(l), label, { timeout: 10000 });
+    ok((await text(page, "#heroCta .hero-note")) === note, `big: after zip ${part} the note reads "${note}" (got "${await text(page, "#heroCta .hero-note")}")`);
+  }
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/big-1536.png` });
+
   ok(errors.length === 0, "console errors: " + errors.join(" | "));
   await ctx.close();
 
@@ -579,6 +606,19 @@ try {
   const wdl = wp.waitForEvent("download", { timeout: 15000 });
   await wp.tap("#heroCta .btn");
   ok(/\.zip$/.test((await wdl).suggestedFilename()), "webkit: zip downloads");
+  // a phone gets the big set in zips of 300MB at most: 8 for 2.1GB
+  await wp.goto(url("p-big"));
+  await wp.waitForSelector(".g-cell.final");
+  ok((await text(wp, "#heroCta .hero-note")) === "8 ZIP files · 2.1 GB", "webkit big: 8 zips on a phone: " + (await text(wp, "#heroCta .hero-note")));
+  const wbig = wp.waitForEvent("download", { timeout: 30000 });
+  await wp.tap("#heroCta .btn");
+  const wbf = await wbig;
+  ok(wbf.suggestedFilename() === "Synthetic Customer — Digitals Session (1 of 8).zip", "webkit big: first zip name " + wbf.suggestedFilename());
+  ok(zipEntries(readFileSync(await wbf.path())) === 11, "webkit big: first zip holds 11 photos");
+  await wp.waitForFunction(() => document.querySelector("#heroCta .btn").textContent.includes("Download zip 2 of 8"), null, { timeout: 10000 });
+  ok((await text(wp, "#heroCta .hero-note")) === "11 of 88 photos downloaded", "webkit big: progress note");
+  ok((await overflow(wp)) <= 0, "webkit big: no horizontal scroll");
+  if (SHOTS) await wp.screenshot({ path: `${SHOTS}/webkit-390-big.png` });
   ok(werr.length === 0, "webkit console errors: " + werr.join(" | "));
   await wk.close();
 } catch (e) {
