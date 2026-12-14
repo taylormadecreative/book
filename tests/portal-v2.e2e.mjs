@@ -613,7 +613,8 @@ try {
   const wbig = wp.waitForEvent("download", { timeout: 30000 });
   await wp.tap("#heroCta .btn");
   const wbf = await wbig;
-  ok(wbf.suggestedFilename() === "Synthetic Customer — Digitals Session (1 of 8).zip", "webkit big: first zip name " + wbf.suggestedFilename());
+  // Linux WebKit swaps spaces for underscores in a download's name
+  ok(wbf.suggestedFilename().replace(/_/g, " ") === "Synthetic Customer — Digitals Session (1 of 8).zip", "webkit big: first zip name " + wbf.suggestedFilename());
   ok(zipEntries(readFileSync(await wbf.path())) === 11, "webkit big: first zip holds 11 photos");
   await wp.waitForFunction(() => document.querySelector("#heroCta .btn").textContent.includes("Download zip 2 of 8"), null, { timeout: 10000 });
   ok((await text(wp, "#heroCta .hero-note")) === "11 of 88 photos downloaded", "webkit big: progress note");
